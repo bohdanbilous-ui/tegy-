@@ -10,6 +10,7 @@
    FPV — окремий довідник людей поза PeopleForce; за замовчуванням fpv-100. */
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import * as XLSX from "xlsx";
+import { withOvertime, workHours } from "../lib/overtime";
 import Info from "./Info";
 import { reconCall } from "./ReconDesk";
 import PayDashboard from "./PayDashboard";
@@ -164,6 +165,12 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
       const t = byId.get(r.like);
       if (t && t.id !== r.id) { r.parts = t.parts; r.source = "як у " + t.short; r.notes = []; }
       else r.source = "як у — людину не знайдено";
+    });
+    // Овертайм зміщує тег: години проєктів = звичайний розподіл × норма + овертайм на проєкті.
+    list.forEach((r) => {
+      if (r.kind !== "emp" || !(r.ot > 0)) return;
+      r.parts = withOvertime(r.parts, r.otBy, codes, workHours(r.sp.from, r.sp.to));
+      r.source = (r.source && r.source !== "—" ? r.source + " + " : "") + "овертайм";
     });
     list.forEach((r) => {
       const sum = Math.round(r.parts.reduce((a, p) => a + p.pct, 0) * 100) / 100;
