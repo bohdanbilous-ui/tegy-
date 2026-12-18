@@ -116,6 +116,7 @@ export default function PayDashboard({ per, setPer, lastDay, included, issues, s
         {kpi("Готово", ready, pct + "% рядків", total && !bad ? C.ok : C.ink)}
         {kpi("Потребує уваги", bad, bad ? issues.length + " " + plural(issues.length, "тип проблеми", "типи проблем", "типів проблем") : "проблем немає", bad ? C.warn : C.ok)}
         {kpi("Кроків відкрито", open, open ? "див. чек-ліст нижче" : "усе пройдено", open ? C.warn : C.ok)}
+        {included.some((r) => r.ot > 0) && kpi("Овертайм", included.filter((r) => r.ot > 0).length, Math.round(included.reduce((a, r) => a + (r.ot || 0), 0) * 100) / 100 + " год · піде бухгалтеру окремою вкладкою", "#B45309")}
       </div>
 
       <section style={{ ...card, padding: "16px 22px" }}>

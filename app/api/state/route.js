@@ -5,6 +5,7 @@ import { LOANS_KEY } from "../../../lib/loans";
 import { whoIs } from "../../../lib/auth";
 import { sameName } from "../../../lib/users";
 import { cleanHours, hoursToAlloc } from "../../../lib/hours";
+import { cleanOvertime, MAX_OVERTIME } from "../../../lib/overtime";
 import { asAlloc } from "../../../lib/alloc";
 
 export const dynamic = "force-dynamic";
@@ -141,6 +142,11 @@ function guardHrd(stored, inc, me) {
       if (!hours) return "забагато годин: у періоді їх не може бути більше 744";
       x.hours = hours;
       x.alloc = hoursToAlloc(hours);
+    }
+    if (Object.prototype.hasOwnProperty.call(x, "overtime")) {
+      const ot = cleanOvertime(x.overtime);
+      if (ot === null) return "овертайм за період не може бути більше " + MAX_OVERTIME + " год";
+      if (ot > 0) x.overtime = ot; else delete x.overtime;
     }
     if ((team.submitted || {})[x.periodKey]) return "період уже подано — відкрити його може адміністратор";
     x.updatedBy = me.name;

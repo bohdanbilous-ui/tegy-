@@ -62,7 +62,7 @@ function fillTpl(tpl, v) {
     .replace(/\s{2,}/g, " ").trim();
 }
 
-export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings, setSettings, codes, codeList, spanCalculator, toParts,
+export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings, setSettings, codes, codeList, spanCalculator, toParts, overtimeOf,
   token, setToast, pushLog, stamp, today, openCard, userName = "", canEdit = true, mode = "pay", onOpenBook }) {
   // mode: "pay" — відомості; "legal" — довідник юросіб; "fpv" — довідник FPV (обидва живуть у розділі «Довідник»).
   // canEdit=false — лише перегляд (зараз і адміністратор, і бухгалтер мають повні права у відомостях).
@@ -147,7 +147,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
         typeAuto: e.fileType || "",
         legal: e.payLegal || "",
         like: e.payLike || "", off: !!e.payOff, fixed: e.payFixed || "", fileFixed: e.fileFixed || "",
-        parts, source, notes, sp, pt: !!e.partTime,
+        parts, source, notes, sp, pt: !!e.partTime, ot: overtimeOf ? overtimeOf(e.id, sp.from, sp.to) : 0,
       });
     });
     (fpv || []).filter((f) => f.active !== false).forEach((f) => {
@@ -155,7 +155,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
       const sp = spans[TYPE_KEY[type] || "gig"];
       const { parts } = parseFixed(f.fixed || "fpv-100");
       list.push({ id: f.id, kind: "fpv", name: f.name, short: f.name, type, typeAuto: "", legal: f.legal || "",
-        like: "", off: false, fixed: f.fixed || "fpv-100", fileFixed: "", parts: parts.map((p) => ({ ...p, project: p.code })), source: "FPV", notes: [], sp });
+        like: "", off: false, fixed: f.fixed || "fpv-100", fileFixed: "", parts: parts.map((p) => ({ ...p, project: p.code })), source: "FPV", notes: [], sp, ot: 0 });
     });
     const byId = new Map(list.map((r) => [r.id, r]));
     const nameById = new Map([...list.map((r) => [r.id, r.short]), ...employees.map((e) => [e.id, e.name])]);
@@ -192,7 +192,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
     });
     return list.sort((a, b) => a.name.localeCompare(b.name, "uk"));
   };
-  const rowsDeps = [employees, fpv, per.y, per.m, per.half, staffSpan, gigSpan, codes, inn, knownCodes, tpl.staff, tpl.gig, spanCalculator, toParts, legalBook];
+  const rowsDeps = [employees, fpv, per.y, per.m, per.half, staffSpan, gigSpan, codes, inn, knownCodes, tpl.staff, tpl.gig, spanCalculator, toParts, legalBook, overtimeOf];
   const rows = useMemo(() => buildRows(per), rowsDeps);
 
   const included = rows.filter((r) => !r.off);
@@ -214,14 +214,14 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
   ];
   const issueCounts = ISSUES.map(([k, l, test]) => ({ k, l, n: included.filter((r) => r.problems.some(test)).length })).filter((x) => x.n);
   const issueTest = (k) => (ISSUES.find((x) => x[0] === k) || [])[2];
-  const visible = rows.filter((r) => (view === "all" ? true : view.startsWith("issue:") ? !r.off && r.problems.some(issueTest(view.slice(6)) || (() => false)) : view === "bad" ? !r.off && r.problems.length : view === "off" ? r.off : view === "fpv" ? r.kind === "fpv" : !r.off && r.key === view)
+  const visible = rows.filter((r) => (view === "all" ? true : view.startsWith("issue:") ? !r.off && r.problems.some(issueTest(view.slice(6)) || (() => false)) : view === "ot" ? !r.off && r.ot > 0 : view === "bad" ? !r.off && r.problems.length : view === "off" ? r.off : view === "fpv" ? r.kind === "fpv" : !r.off && r.key === view)
     && (!q || low(r.name).includes(q) || low(r.short).includes(q) || low(r.tagBody).includes(q)));
   const badCount = included.filter((r) => r.problems.length).length;
   const perLabel = MONTHS[per.m - 1] + " " + per.y;
   const perKey = per.y + "-" + pad(per.m) + "-H" + per.half;
   // Відбиток відомості: якщо після затвердження щось змінилось (тег, тип, юрособа, склад) — затвердження застаріло.
   const fingerprint = useMemo(() => {
-    const str = included.map((r) => r.id + "|" + r.type + "|" + r.legal + "|" + r.tag).sort().join("\n");
+    const str = included.map((r) => r.id + "|" + r.type + "|" + r.legal + "|" + r.tag + "|" + (r.ot || 0)).sort().join("\n");
     let h = 5381; for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
     return String(h);
   }, [included]);
@@ -412,13 +412,23 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
       "\n\nВкладки цих відомостей у таблиці буде повністю перезаписано.";
     if (!window.confirm(msg)) return;
     // Форма — як «Результат ШТАТ / ГІГ» у таблиці «Теги ЗП»: ті самі 7 колонок, окремо на кожну юрособу.
-    const header = ["Співробітник", "ІПН", "Тип", "Годин", "Розподіл по БЮ", "Тег", "Призначення платежу"];
+    const hasOt = included.some((r) => r.ot > 0);
+    const header = ["Співробітник", "ІПН", "Тип", "Годин", "Розподіл по БЮ", "Тег", "Призначення платежу", ...(hasOt ? ["Овертайм, год"] : [])];
     const srcLabel = (r) => (r.kind === "fpv" || r.source.startsWith("фікс") ? "фікс." : r.source === "—" ? "" : r.source);
     const tabs = statements.map((s) => ({
       name: "Результат " + (s.type === "Гіг" ? "ГІГ" : s.type === "Штат" ? "ШТАТ" : "без типу") + " · " + (s.legal || "без юрособи"),
       header,
-      rows: s.rows.map((r) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, "--", r.tagBody ? (srcLabel(r) ? srcLabel(r) + ": " : "") + r.tagBody : "", r.tag, r.purpose] })),
+      rows: s.rows.map((r) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, "--", r.tagBody ? (srcLabel(r) ? srcLabel(r) + ": " : "") + r.tagBody : "", r.tag, r.purpose, ...(hasOt ? [r.ot > 0 ? r.ot : ""] : [])] })),
     }));
+    // Окрема вкладка лише з тими, хто має овертайм, — щоб бухгалтер його не пропустив.
+    const otRows = included.filter((r) => r.ot > 0);
+    if (otRows.length) {
+      tabs.push({
+        name: "Овертайм",
+        header: ["Співробітник", "ІПН", "Тип", "Юрособа", "Овертайм, год", "Тег", "Період"],
+        rows: otRows.map((r) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, r.legal, r.ot, r.tag, perLabel + " · " + (r.sp.half === 0 ? "місяць" : r.sp.half === 1 ? "01–15" : "16–" + lastDay(per.y, per.m))] })),
+      });
+    }
     // Окрема вкладка з тим, що треба виправити, — щоб у самих відомостях форма лишалась як була.
     const bad = included.filter((r) => r.problems.length);
     tabs.push({
@@ -629,6 +639,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
             </button>
           ))}
           <button style={chip(view === "bad")} onClick={() => setView("bad")}>З проблемами · {badCount}</button>
+          {included.some((r) => r.ot > 0) && <button style={{ ...chip(view === "ot"), ...(view === "ot" ? {} : { background: "#FEF3C7", borderColor: "#F59E0B" }) }} onClick={() => setView("ot")}>Овертайм · {included.filter((r) => r.ot > 0).length}</button>}
           <button style={chip(view === "fpv")} onClick={() => setView("fpv")}>FPV · {rows.filter((r) => r.kind === "fpv").length}</button>
           <button style={chip(view === "off")} onClick={() => setView("off")}>Виключені · {rows.filter((r) => r.off).length}</button>
           <button className="link" style={{ marginLeft: "auto", fontSize: 12.5 }} aria-pressed={showAdv} onClick={() => setShowAdv((v) => !v)}>
@@ -669,6 +680,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
                 <th style={{ minWidth: 170 }}>Юрособа</th>
                 <th style={{ minWidth: 80 }}>ІПН</th>
                 <th style={{ minWidth: 220 }}>Тег</th>
+                {included.some((r) => r.ot > 0) && <th style={{ minWidth: 90, textAlign: "center", background: "#FEF3C7" }} title="Овертайм із Табелю за період відомості">Овертайм, год</th>}
                 {showAdv && <th style={{ minWidth: 200 }}>Фікс. розподіл</th>}
                 {showAdv && <th style={{ minWidth: 170 }}>Тег як у</th>}
                 <th style={{ minWidth: 70, textAlign: "center" }}>У відомість</th>
@@ -717,6 +729,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
                     {inn[r.id] && <div><button className="link" style={{ fontSize: 11 }} onClick={() => revealInn(r)}>{shownInn[r.id] ? "сховати" : "показати"}</button></div>}
                   </td>
                   <td className="num" style={{ fontSize: 12, wordBreak: "break-all", color: r.tag ? C.ink : C.muted, fontWeight: 600 }}>{r.tag || "—"}</td>
+                  {included.some((x) => x.ot > 0) && <td className="num" style={{ textAlign: "center", fontWeight: 700, background: r.ot > 0 ? "#FEF3C7" : undefined, color: r.ot > 0 ? "#B45309" : C.muted }}>{r.ot > 0 ? r.ot : "—"}</td>}
                   {showAdv && (<>
                   <td style={{ padding: 4 }}>
                     <input type="text" defaultValue={r.fixed} key={r.id + "|" + r.fixed} placeholder={r.fileFixed ? "з файлу: " + r.fileFixed : "напр. cbx-80,cbx_pos-20"}
