@@ -147,7 +147,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
         typeAuto: e.fileType || "",
         legal: e.payLegal || "",
         like: e.payLike || "", off: !!e.payOff, fixed: e.payFixed || "", fileFixed: e.fileFixed || "",
-        parts, source, notes, sp, pt: !!e.partTime, ot: overtimeOf ? overtimeOf(e.id, sp.from, sp.to) : 0,
+        parts, source, notes, sp, pt: !!e.partTime, ...(() => { const o = overtimeOf ? overtimeOf(e.id, sp.from, sp.to) : { total: 0, by: [] }; return { ot: o.total, otBy: o.by }; })(),
       });
     });
     (fpv || []).filter((f) => f.active !== false).forEach((f) => {
@@ -155,7 +155,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
       const sp = spans[TYPE_KEY[type] || "gig"];
       const { parts } = parseFixed(f.fixed || "fpv-100");
       list.push({ id: f.id, kind: "fpv", name: f.name, short: f.name, type, typeAuto: "", legal: f.legal || "",
-        like: "", off: false, fixed: f.fixed || "fpv-100", fileFixed: "", parts: parts.map((p) => ({ ...p, project: p.code })), source: "FPV", notes: [], sp, ot: 0 });
+        like: "", off: false, fixed: f.fixed || "fpv-100", fileFixed: "", parts: parts.map((p) => ({ ...p, project: p.code })), source: "FPV", notes: [], sp, ot: 0, otBy: [] });
     });
     const byId = new Map(list.map((r) => [r.id, r]));
     const nameById = new Map([...list.map((r) => [r.id, r.short]), ...employees.map((e) => [e.id, e.name])]);
@@ -221,7 +221,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
   const perKey = per.y + "-" + pad(per.m) + "-H" + per.half;
   // Відбиток відомості: якщо після затвердження щось змінилось (тег, тип, юрособа, склад) — затвердження застаріло.
   const fingerprint = useMemo(() => {
-    const str = included.map((r) => r.id + "|" + r.type + "|" + r.legal + "|" + r.tag + "|" + (r.ot || 0)).sort().join("\n");
+    const str = included.map((r) => r.id + "|" + r.type + "|" + r.legal + "|" + r.tag + "|" + (r.ot || 0) + (r.otBy || []).map((x) => x.project + x.hours).join(",")).sort().join("\n");
     let h = 5381; for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
     return String(h);
   }, [included]);
@@ -413,20 +413,20 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
     if (!window.confirm(msg)) return;
     // Форма — як «Результат ШТАТ / ГІГ» у таблиці «Теги ЗП»: ті самі 7 колонок, окремо на кожну юрособу.
     const hasOt = included.some((r) => r.ot > 0);
-    const header = ["Співробітник", "ІПН", "Тип", "Годин", "Розподіл по БЮ", "Тег", "Призначення платежу", ...(hasOt ? ["Овертайм, год"] : [])];
+    const header = ["Співробітник", "ІПН", "Тип", "Годин", "Розподіл по БЮ", "Тег", "Призначення платежу", ...(hasOt ? ["Овертайм, год", "Овертайм по проєктах"] : [])];
     const srcLabel = (r) => (r.kind === "fpv" || r.source.startsWith("фікс") ? "фікс." : r.source === "—" ? "" : r.source);
     const tabs = statements.map((s) => ({
       name: "Результат " + (s.type === "Гіг" ? "ГІГ" : s.type === "Штат" ? "ШТАТ" : "без типу") + " · " + (s.legal || "без юрособи"),
       header,
-      rows: s.rows.map((r) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, "--", r.tagBody ? (srcLabel(r) ? srcLabel(r) + ": " : "") + r.tagBody : "", r.tag, r.purpose, ...(hasOt ? [r.ot > 0 ? r.ot : ""] : [])] })),
+      rows: s.rows.map((r) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, "--", r.tagBody ? (srcLabel(r) ? srcLabel(r) + ": " : "") + r.tagBody : "", r.tag, r.purpose, ...(hasOt ? [r.ot > 0 ? r.ot : "", r.ot > 0 ? r.otBy.map((x) => x.project + " " + x.hours).join("; ") : ""] : [])] })),
     }));
     // Окрема вкладка лише з тими, хто має овертайм, — щоб бухгалтер його не пропустив.
     const otRows = included.filter((r) => r.ot > 0);
     if (otRows.length) {
       tabs.push({
         name: "Овертайм",
-        header: ["Співробітник", "ІПН", "Тип", "Юрособа", "Овертайм, год", "Тег", "Період"],
-        rows: otRows.map((r) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, r.legal, r.ot, r.tag, perLabel + " · " + (r.sp.half === 0 ? "місяць" : r.sp.half === 1 ? "01–15" : "16–" + lastDay(per.y, per.m))] })),
+        header: ["Співробітник", "ІПН", "Тип", "Юрособа", "Проєкт", "Код проєкту", "Овертайм, год", "Усього овертайму, год", "Тег (основний)", "Період"],
+        rows: otRows.flatMap((r) => r.otBy.map((x, i) => ({ id: r.id, cells: [r.name, "{{ІПН}}", r.type, r.legal, x.project, codes[x.project] || "", x.hours, i === 0 ? r.ot : "", r.tag, perLabel + " · " + (r.sp.half === 0 ? "місяць" : r.sp.half === 1 ? "01–15" : "16–" + lastDay(per.y, per.m))] }))),
       });
     }
     // Окрема вкладка з тим, що треба виправити, — щоб у самих відомостях форма лишалась як була.
@@ -729,7 +729,7 @@ export default function PayDesk({ employees, setEmployees, fpv, setFpv, settings
                     {inn[r.id] && <div><button className="link" style={{ fontSize: 11 }} onClick={() => revealInn(r)}>{shownInn[r.id] ? "сховати" : "показати"}</button></div>}
                   </td>
                   <td className="num" style={{ fontSize: 12, wordBreak: "break-all", color: r.tag ? C.ink : C.muted, fontWeight: 600 }}>{r.tag || "—"}</td>
-                  {included.some((x) => x.ot > 0) && <td className="num" style={{ textAlign: "center", fontWeight: 700, background: r.ot > 0 ? "#FEF3C7" : undefined, color: r.ot > 0 ? "#B45309" : C.muted }}>{r.ot > 0 ? r.ot : "—"}</td>}
+                  {included.some((x) => x.ot > 0) && <td className="num" style={{ textAlign: "center", fontWeight: 700, background: r.ot > 0 ? "#FEF3C7" : undefined, color: r.ot > 0 ? "#B45309" : C.muted }}>{r.ot > 0 ? r.ot : "—"}{r.ot > 0 && (r.otBy || []).map((x) => <div key={x.project} style={{ fontWeight: 400, fontSize: 11, color: C.ink2 }}>{x.project} {x.hours}</div>)}</td>}
                   {showAdv && (<>
                   <td style={{ padding: 4 }}>
                     <input type="text" defaultValue={r.fixed} key={r.id + "|" + r.fixed} placeholder={r.fileFixed ? "з файлу: " + r.fileFixed : "напр. cbx-80,cbx_pos-20"}
