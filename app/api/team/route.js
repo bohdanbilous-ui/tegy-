@@ -3,7 +3,7 @@ import { readState, writeState } from "../../../lib/store";
 import { whoIs } from "../../../lib/auth";
 import { sameName } from "../../../lib/users";
 import { cleanHours, hoursToAlloc } from "../../../lib/hours";
-import { cleanOvertime, MAX_OVERTIME } from "../../../lib/overtime";
+import { cleanOvertime, otList, MAX_OVERTIME } from "../../../lib/overtime";
 import { orderProjects, isInactive } from "../../../lib/projects";
 import { entryKey, isDeferred, isPartTime } from "../../../lib/people";
 
@@ -122,8 +122,8 @@ export async function PUT(request) {
     const id = entryId(periodKey, r.employeeId);
     const i = entries.findIndex((x) => x.id === id);
     // Овертайм, якого в запиті не було, лишається як був.
-    const ot = r.overtime === undefined ? (i === -1 ? 0 : Number(entries[i].overtime) || 0) : r.overtime;
-    const next = { id, periodKey, employeeId: r.employeeId, alloc: r.alloc, ...(r.hours && r.hours.length ? { hours: r.hours } : {}), ...(ot > 0 ? { overtime: ot } : {}), updatedAt: stamp, updatedBy: me.name };
+    const ot = r.overtime === undefined ? (i === -1 ? [] : otList(entries[i])) : r.overtime;
+    const next = { id, periodKey, employeeId: r.employeeId, alloc: r.alloc, ...(r.hours && r.hours.length ? { hours: r.hours } : {}), ...(ot.length ? { overtime: ot } : {}), updatedAt: stamp, updatedBy: me.name };
     if (i === -1) entries.push(next); else entries[i] = next;
   }
   state.entries = entries;

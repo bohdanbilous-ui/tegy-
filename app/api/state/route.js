@@ -146,7 +146,7 @@ function guardHrd(stored, inc, me) {
     if (Object.prototype.hasOwnProperty.call(x, "overtime")) {
       const ot = cleanOvertime(x.overtime);
       if (ot === null) return "овертайм за період не може бути більше " + MAX_OVERTIME + " год";
-      if (ot > 0) x.overtime = ot; else delete x.overtime;
+      if (ot.length) x.overtime = ot; else delete x.overtime;
     }
     if ((team.submitted || {})[x.periodKey]) return "період уже подано — відкрити його може адміністратор";
     x.updatedBy = me.name;
