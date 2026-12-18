@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import * as XLSX from "xlsx";
 import { hoursToAlloc, hoursTotal, hoursText, hasHours, MAX_HOURS } from "../lib/hours";
+import { MAX_OVERTIME } from "../lib/overtime";
 import { workingOn, inTeamOn, wasInTeam, entryKey } from "../lib/people";
 
 /* Робоче місце відповідального за відсотки: лише свої команди.
@@ -142,7 +143,7 @@ export default function TeamDesk({ user, token, onSignOut }) {
         const tid = ownIds.has(m.teamId) ? m.teamId : ((m.teamHist || []).map((h) => h.teamId).reverse().find((id) => ownIds.has(id)) || m.teamId);
         const k = tid + "|" + x.periodKey;
         const g = groups[k] || (groups[k] = { tid, key: x.periodKey, rows: [], sent: {} });
-        g.rows.push({ employeeId: x.employeeId, alloc: x.alloc.map((r) => ({ ...r })), ...(hasHours(x) ? { hours: x.hours.map((h) => ({ ...h })) } : {}) });
+        g.rows.push({ employeeId: x.employeeId, alloc: x.alloc.map((r) => ({ ...r })), ...(hasHours(x) ? { hours: x.hours.map((h) => ({ ...h })) } : {}), ...(m.overtimeOk ? { overtime: Number(x.overtime) || 0 } : {}) });
         g.sent[x.id] = ver;
       });
       for (const g of Object.values(groups)) {
@@ -225,6 +226,24 @@ export default function TeamDesk({ user, token, onSignOut }) {
     setDirty((d) => ({ ...d, [id]: ver }));
   }
 
+  // Овертайм (год) — лише для людей з позначкою «овертайм дозволено»; бухгалтер бачить його у відомості ЗП.
+  const overtimeValue = (empId) => { const x = entryIn(empId, pKey); return x && Number(x.overtime) > 0 ? x.overtime : ""; };
+  function setOvertime(empId, value) {
+    if (locked || partRO(empId)) return;
+    const n = value === "" ? 0 : Number(value);
+    if (!Number.isFinite(n)) return;
+    const v = Math.max(0, Math.min(MAX_OVERTIME, n));
+    const id = entryId(pKey, empId);
+    const ver = ++editSeq.current;
+    setEntries((p) => {
+      const old = p.find((x) => x.id === id);
+      const next = { ...(old || { alloc: [] }), id, periodKey: pKey, employeeId: empId, overtime: v };
+      return old ? p.map((x) => (x.id === id ? next : x)) : [...p, next];
+    });
+    setDirty((d) => ({ ...d, [id]: ver }));
+  }
+  const showOt = members.some((m) => m.overtimeOk);
+
   function setHours(empId, project, value) {
     if (locked || partRO(empId)) return;
     const n = value === "" ? 0 : Number(value);
@@ -292,10 +311,10 @@ export default function TeamDesk({ user, token, onSignOut }) {
       XLSX.utils.book_append_sheet(wb, ws, name);
     };
     add("Табель " + pKey, [
-      ["Співробітник", "Посада", ...(data.projects || []), "Разом, %", "Тег", "Години", "Годин разом"],
+      ["Співробітник", "Посада", ...(data.projects || []), "Разом, %", "Тег", "Години", "Годин разом", "Овертайм, год"],
       ...members.map((m) => [m.name, m.position, ...(data.projects || []).map((p) => cellValue(m.id, p) || ""), rowTotal(m.id), tagOf(allocIn(m.id, pKey), codes),
-        hoursText(hoursIn(m.id, pKey)), hoursIn(m.id, pKey).length ? hoursTotal(hoursIn(m.id, pKey)) : ""]),
-    ], [26, 24, ...(data.projects || []).map(() => 12), 10, 36, 40, 12]);
+        hoursText(hoursIn(m.id, pKey)), hoursIn(m.id, pKey).length ? hoursTotal(hoursIn(m.id, pKey)) : "", overtimeValue(m.id)]),
+    ], [26, 24, ...(data.projects || []).map(() => 12), 10, 36, 40, 12, 14]);
     add("Історія", [
       ["Період", "Співробітник", "Тег", "Разом, %", "Годин", "Оновив", "Коли"],
       ...entries.filter((x) => teamAll.some((m) => m.id === x.employeeId))
@@ -442,6 +461,7 @@ export default function TeamDesk({ user, token, onSignOut }) {
                           ))}
                           <th style={{ minWidth: 80, textAlign: "center" }}>Разом</th>
                           <th style={{ minWidth: 180 }}>Тег</th>
+                          {showOt && <th style={{ minWidth: 96, textAlign: "center", background: "#FEF3C7" }} title="Години понад норму. Їх побачить бухгалтер у відомості ЗП.">Овертайм, год</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -477,6 +497,15 @@ export default function TeamDesk({ user, token, onSignOut }) {
                                 {inHours && tot > 0 && !hasHours(entryIn(m.id, pKey)) && <div style={{ fontWeight: 400, fontSize: 11, color: C.warn }}>внесено у %</div>}
                               </td>
                               <td className="num" style={{ fontWeight: 600, color: tg ? C.ink : C.muted, wordBreak: "break-all", fontSize: 12.5 }}>{tg || "—"}</td>
+                              {showOt && (
+                                <td style={{ padding: 4, background: overtimeValue(m.id) !== "" ? "#FEF3C7" : undefined }}>
+                                  {m.overtimeOk
+                                    ? <input type="number" className="num" min="0" max={MAX_OVERTIME} step="0.5" value={overtimeValue(m.id)} disabled={ro}
+                                        onChange={(ev) => setOvertime(m.id, ev.target.value)} aria-label={m.name + ", овертайм, годин"}
+                                        style={{ textAlign: "center", padding: "7px 4px", background: ro ? "#F8FAFC" : C.surface }} />
+                                    : <div style={{ textAlign: "center", color: C.muted }}>—</div>}
+                                </td>
+                              )}
                             </tr>
                           );
                         })}

@@ -3,6 +3,7 @@ import { readState, writeState } from "../../../lib/store";
 import { whoIs } from "../../../lib/auth";
 import { sameName } from "../../../lib/users";
 import { cleanHours, hoursToAlloc } from "../../../lib/hours";
+import { cleanOvertime, MAX_OVERTIME } from "../../../lib/overtime";
 import { orderProjects, isInactive } from "../../../lib/projects";
 import { entryKey, isDeferred, isPartTime } from "../../../lib/people";
 
@@ -23,7 +24,7 @@ function sliceFor(state, me) {
   const ids = new Set(teams.map((t) => t.id));
   const members = (state.employees || [])
     .filter((e) => (ids.has(e.teamId) || (e.teamHist || []).some((h) => ids.has(h.teamId))) && !tomb["e:" + e.id])
-    .map((e) => ({ id: e.id, name: e.name, position: e.position || "", teamId: e.teamId, leftOn: e.leftOn || "", ...(isPartTime(e) ? { partTime: true } : {}), ...(e.teamHist && e.teamHist.length ? { teamHist: e.teamHist } : {}) }));
+    .map((e) => ({ id: e.id, name: e.name, position: e.position || "", teamId: e.teamId, leftOn: e.leftOn || "", ...(isPartTime(e) ? { partTime: true } : {}), ...(e.overtimeOk ? { overtimeOk: true } : {}), ...(e.teamHist && e.teamHist.length ? { teamHist: e.teamHist } : {}) }));
   const memberIds = new Set(members.map((m) => m.id));
   const entries = (state.entries || []).filter((x) => memberIds.has(x.employeeId));
   // Колонки табеля: проєкти з довідника в його порядку + ті, що вже є в записах команди.
@@ -90,11 +91,18 @@ export async function PUT(request) {
       return NextResponse.json({ error: "Людина не належить до команди «" + team.name + "»." }, { status: 403 });
     }
     // Парттайм подається раз на місяць у періоді 16–кінець місяця: у першій половині його рядок не приймаємо.
-    if (entryKey(members.find((e) => e.id === r.employeeId), periodKey) !== periodKey) continue;
+    const member = members.find((e) => e.id === r.employeeId);
+    if (entryKey(member, periodKey) !== periodKey) continue;
+    // Овертайм вносять лише для людей з позначкою «овертайм дозволено»; для решти ігноруємо.
+    let overtime;
+    if (r && Object.prototype.hasOwnProperty.call(r, "overtime") && member.overtimeOk) {
+      overtime = cleanOvertime(r.overtime);
+      if (overtime === null) return NextResponse.json({ error: "Овертайм за період не може бути більше " + MAX_OVERTIME + " год." }, { status: 400 });
+    }
     if (Array.isArray(r.hours) && r.hours.length) {
       const hours = cleanHours(r.hours);
       if (!hours) return NextResponse.json({ error: "Забагато годин: у періоді їх не може бути більше 744." }, { status: 400 });
-      clean.push({ employeeId: r.employeeId, alloc: hoursToAlloc(hours), hours });
+      clean.push({ employeeId: r.employeeId, alloc: hoursToAlloc(hours), hours, overtime });
       continue;
     }
     const alloc = [];
@@ -105,15 +113,17 @@ export async function PUT(request) {
       if (percent < 0 || percent > 100) return NextResponse.json({ error: "Відсоток має бути від 0 до 100." }, { status: 400 });
       if (percent > 0 && !alloc.some((x) => x.project === project)) alloc.push({ project, percent: Math.round(percent * 100) / 100 });
     }
-    clean.push({ employeeId: r.employeeId, alloc });
+    clean.push({ employeeId: r.employeeId, alloc, overtime });
   }
 
   const stamp = nowISO();
   const entries = [...(state.entries || [])];
   for (const r of clean) {
     const id = entryId(periodKey, r.employeeId);
-    const next = { id, periodKey, employeeId: r.employeeId, alloc: r.alloc, ...(r.hours && r.hours.length ? { hours: r.hours } : {}), updatedAt: stamp, updatedBy: me.name };
     const i = entries.findIndex((x) => x.id === id);
+    // Овертайм, якого в запиті не було, лишається як був.
+    const ot = r.overtime === undefined ? (i === -1 ? 0 : Number(entries[i].overtime) || 0) : r.overtime;
+    const next = { id, periodKey, employeeId: r.employeeId, alloc: r.alloc, ...(r.hours && r.hours.length ? { hours: r.hours } : {}), ...(ot > 0 ? { overtime: ot } : {}), updatedAt: stamp, updatedBy: me.name };
     if (i === -1) entries.push(next); else entries[i] = next;
   }
   state.entries = entries;

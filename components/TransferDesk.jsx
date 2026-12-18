@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import * as XLSX from "xlsx";
 import { mergeState, uniq } from "../lib/merge";
 import { hoursToAlloc, hoursTotal, hoursText, hasHours, MAX_HOURS } from "../lib/hours";
+import { overtimeFor, MAX_OVERTIME } from "../lib/overtime";
 import { api } from "../lib/api";
 import { workingOn, inTeamOn, lastTeamId, entryKey } from "../lib/people";
 import { orderProjects, isInactive } from "../lib/projects";
@@ -1081,7 +1082,7 @@ export default function TransferDesk() {
       const rows = (old ? old.alloc : []).map((r) => (r.project === project ? { ...r, percent: v } : r)).filter((r) => r.percent > 0);
       if (v > 0 && !rows.some((r) => r.project === project)) rows.push({ project, percent: v });
       // Внесли відсотки — години рядка більше не діють.
-      const next = { id, periodKey: pKey, employeeId: empId, alloc: rows, updatedAt: nowISO(), updatedBy: user ? user.name : "" };
+      const next = { id, periodKey: pKey, employeeId: empId, alloc: rows, ...(old && Number(old.overtime) > 0 ? { overtime: old.overtime } : {}), updatedAt: nowISO(), updatedBy: user ? user.name : "" };
       return old ? p.map((x) => (x.id === id ? next : x)) : [...p, next];
     });
   }
@@ -1090,7 +1091,7 @@ export default function TransferDesk() {
     if (partRO(empId)) return;
     setEntries((p) => {
       const id = entryId(empId, pKey), old = p.find((x) => x.id === id);
-      const next = { id, periodKey: pKey, employeeId: empId, alloc: alloc.map((r) => ({ ...r })), updatedAt: nowISO(), updatedBy: user ? user.name : "" };
+      const next = { id, periodKey: pKey, employeeId: empId, alloc: alloc.map((r) => ({ ...r })), ...(old && Number(old.overtime) > 0 ? { overtime: old.overtime } : {}), updatedAt: nowISO(), updatedBy: user ? user.name : "" };
       return old ? p.map((x) => (x.id === id ? next : x)) : [...p, next];
     });
     const e = employees.find((x) => x.id === empId);
@@ -1107,10 +1108,24 @@ export default function TransferDesk() {
       let hrs = (hasHours(old) ? old.hours : []).map((h) => (h.project === project ? { ...h, hours: v } : h));
       if (value === "") hrs = hrs.filter((h) => h.project !== project);
       else if (!hrs.some((h) => h.project === project)) hrs.push({ project, hours: v });
-      const next = { id, periodKey: pKey, employeeId: empId, hours: hrs, alloc: hoursToAlloc(hrs), updatedAt: nowISO(), updatedBy: user ? user.name : "" };
+      const next = { id, periodKey: pKey, employeeId: empId, hours: hrs, alloc: hoursToAlloc(hrs), ...(old && Number(old.overtime) > 0 ? { overtime: old.overtime } : {}), updatedAt: nowISO(), updatedBy: user ? user.name : "" };
       return old ? p.map((x) => (x.id === id ? next : x)) : [...p, next];
     });
   }
+  // Овертайм (год) людини за період; вноситься лише для тих, у кого в картці стоїть «овертайм дозволено».
+  function setOvertimeCell(empId, value) {
+    if (partRO(empId)) return;
+    const n = value === "" ? 0 : Number(value);
+    if (!Number.isFinite(n)) return;
+    const v = Math.max(0, Math.min(MAX_OVERTIME, n));
+    setEntries((p) => {
+      const id = entryId(empId, pKey), old = p.find((x) => x.id === id);
+      const { overtime: _o, ...rest } = old || {};
+      const next = { ...rest, id, periodKey: pKey, employeeId: empId, alloc: (old && old.alloc) || [], ...(v > 0 ? { overtime: v } : {}), updatedAt: nowISO(), updatedBy: user ? user.name : "" };
+      return old ? p.map((x) => (x.id === id ? next : x)) : [...p, next];
+    });
+  }
+  const overtimeValue = (empId) => { const x = entryOf(empId, pKey); return x && Number(x.overtime) > 0 ? x.overtime : ""; };
   const hoursIn = (empId, key) => { const x = entryOf(empId, key || pKey); return hasHours(x) ? x.hours : []; };
   const hoursValue = (empId, project) => { const h = hoursIn(empId).find((x) => x.project === project); return h ? h.hours : ""; };
   const unitOf = (t) => units[t.id] || (teamMembers(t.id).some((e) => hasHours(entryOf(e.id, pKey))) ? "h" : "pct");
@@ -1646,6 +1661,7 @@ export default function TransferDesk() {
   // Для відомостей ЗП: той самий розрахунок за проміжок і перетворення на коди.
   const paySpanCalc = useCallback((from, to) => spanCalculator(from, to), [teams, fin, entries, transfers, loanIdx]);
   const payParts = useCallback((alloc) => tagParts(alloc, codes), [codes]);
+  const payOvertime = useCallback((empId, from, to) => overtimeFor(entries, empId, from, to), [entries]);
   // Рядок для вивантаження: за місяць — як є, за проміжок — із перерахованим розподілом.
   const tagRow = (r) => {
     if (!tagOn) return r;
@@ -3170,6 +3186,7 @@ export default function TransferDesk() {
                             ))}
                             <th style={{ minWidth: 80, textAlign: "center" }}>Разом</th>
                             <th style={{ minWidth: 200 }}>Тег</th>
+                            {members.some((x) => x.overtimeOk) && <th style={{ minWidth: 96, textAlign: "center", background: "#FEF3C7" }} title="Години понад норму. Їх побачить бухгалтер у відомості ЗП.">Овертайм, год</th>}
                           </tr>
                         </thead>
                         <tbody>
@@ -3216,6 +3233,15 @@ export default function TransferDesk() {
                                   {inHours && tot > 0 && !hasHours(entryOf(e.id, pKey)) && <div style={{ fontWeight: 400, fontSize: 11, color: C.warn }}>внесено у %</div>}
                                 </td>
                                 <td className="num" style={{ fontWeight: 600, color: tg ? C.ink : C.muted, wordBreak: "break-all", fontSize: 12.5 }}>{tg || "—"}</td>
+                                {members.some((x) => x.overtimeOk) && (
+                                  <td style={{ padding: 4, background: overtimeValue(e.id) !== "" ? "#FEF3C7" : undefined }}>
+                                    {e.overtimeOk
+                                      ? <input type="number" className="num" min="0" max={MAX_OVERTIME} step="0.5" value={overtimeValue(e.id)} disabled={ro}
+                                          onChange={(ev) => setOvertimeCell(e.id, ev.target.value)} aria-label={e.name + ", овертайм, годин"}
+                                          style={{ textAlign: "center", padding: "7px 4px", background: ro ? "#F8FAFC" : C.surface }} />
+                                      : <div style={{ textAlign: "center", color: C.lineSoft }}>—</div>}
+                                  </td>
+                                )}
                               </tr>
                             );
                           })}
@@ -3226,7 +3252,7 @@ export default function TransferDesk() {
                                 ? round2(members.reduce((a, e) => a + (Number(hoursValue(e.id, c)) || 0), 0)) + " год"
                                 : colTotal(t.id, c) || "—"}</td>
                             ))}
-                            <td colSpan={2} style={{ background: "#F8FAFC" }} />
+                            <td colSpan={members.some((x) => x.overtimeOk) ? 3 : 2} style={{ background: "#F8FAFC" }} />
                           </tr>
                         </tbody>
                       </table>
@@ -3300,7 +3326,7 @@ export default function TransferDesk() {
         {tab === "pay" && (isAdmin || isAcc) && (
           <PayDesk employees={employees} setEmployees={setEmployees} fpv={fpv} setFpv={setFpv}
             settings={settings} setSettings={setSettings} codes={codes} codeList={CODES}
-            spanCalculator={paySpanCalc} toParts={payParts} token={tokenRef.current}
+            spanCalculator={paySpanCalc} toParts={payParts} overtimeOf={payOvertime} token={tokenRef.current}
             setToast={setToast} pushLog={pushLog} stamp={nowISO} today={today} openCard={isAdmin || isAcc ? setCardId : null} userName={user.name}
             onOpenBook={(b) => { setTab("lists"); setBook(b); }} />
         )}
@@ -3833,7 +3859,7 @@ export default function TransferDesk() {
             {(book === "legal" || book === "fpv") && (
               <PayDesk mode={book} employees={employees} setEmployees={setEmployees} fpv={fpv} setFpv={setFpv}
                 settings={settings} setSettings={setSettings} codes={codes} codeList={CODES}
-                spanCalculator={paySpanCalc} toParts={payParts} token={tokenRef.current}
+                spanCalculator={paySpanCalc} toParts={payParts} overtimeOf={payOvertime} token={tokenRef.current}
                 setToast={setToast} pushLog={pushLog} stamp={nowISO} today={today} openCard={isAdmin || isAcc ? setCardId : null} />
             )}
 
@@ -4322,6 +4348,12 @@ export default function TransferDesk() {
                     <input type="checkbox" checked={!!cardEmp.partTime} disabled={!isAdmin} style={{ width: "auto" }}
                       onChange={(ev) => { setEmp(cardEmp.id, { partTime: ev.target.checked }); pushLog(ev.target.checked ? "позначив парттайм" : "зняв позначку парттайм", cardEmp.name); }} />
                     Парттайм — розподіл подається раз на місяць (у періоді 16–кінець місяця)
+                  </label>
+                  <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8, fontSize: 13, color: C.ink2, cursor: isAdmin ? "pointer" : "default" }}
+                    title="У Табелі з'явиться колонка «Овертайм, год» для цієї людини; години підуть бухгалтеру у відомості ЗП.">
+                    <input type="checkbox" checked={!!cardEmp.overtimeOk} disabled={!isAdmin} style={{ width: "auto" }}
+                      onChange={(ev) => { setEmp(cardEmp.id, { overtimeOk: ev.target.checked }); pushLog(ev.target.checked ? "дозволив овертайм" : "зняв дозвіл на овертайм", cardEmp.name); }} />
+                    Овертайм дозволено — його вносять у Табелі й бачить бухгалтер
                   </label>
                 </div>
                 <button className="del" onClick={() => setCardId(null)} aria-label="Закрити">✕</button>
